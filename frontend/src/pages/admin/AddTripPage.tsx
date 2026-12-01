@@ -31,10 +31,12 @@ import {
   Layers,
   Split,
   AlertCircle,
+  Upload,
 } from 'lucide-react';
 import { tripService } from '../../services/tripService';
 import { driverService } from '../../services/driverService';
 import { organizationService, vehicleService } from '../../services/adminOperationsService';
+import BulkTripUploadModal from '../../components/admin/BulkTripUploadModal';
 import { supabase } from '../../lib/supabase';
 import { useAuth } from '../../context/AuthContext';
 import {
@@ -264,6 +266,10 @@ const AddTripPage: React.FC = () => {
   const [activeDispatchTab, setActiveDispatchTab] = useState(0);
   const [copiedDispatch, setCopiedDispatch] = useState(false);
 
+  // Bulk Upload Modal
+  const [isBulkUploadOpen, setIsBulkUploadOpen] = useState(false);
+  const [existingTrips, setExistingTrips] = useState<Trip[]>([]);
+
   const isAirportPickup = tripCategory === 'Airport Pick-up';
   const isAirport = tripCategory === 'Airport Pick-up' || tripCategory === 'Airport Drop';
   const isRoundTrip = tripCategory === 'Sightseeing';
@@ -273,7 +279,8 @@ const AddTripPage: React.FC = () => {
       organizationService.getAll(),
       driverService.getAll(),
       vehicleService.getAll(),
-    ]).then(([orgList, drvList, vehList]) => {
+      tripService.getAll(),
+    ]).then(([orgList, drvList, vehList, trpList]) => {
       setOrganizations(orgList);
       // No default client/hotel/org - user selects from dropdown
 
@@ -283,6 +290,7 @@ const AddTripPage: React.FC = () => {
 
       const activeVehicles = vehList.filter(v => v.status === 'Available');
       setVehicles(activeVehicles);
+      setExistingTrips(trpList);
     });
   }, []);
 
@@ -794,7 +802,7 @@ const AddTripPage: React.FC = () => {
   return (
     <div className="max-w-4xl mx-auto space-y-6">
       {/* Top Breadcrumb */}
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-3">
         <Link
           to="/admin/trips"
           className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-slate-800 transition-colors"
@@ -802,6 +810,15 @@ const AddTripPage: React.FC = () => {
           <ArrowLeft className="w-4 h-4" />
           <span>Back to All Trips</span>
         </Link>
+
+        <button
+          type="button"
+          onClick={() => setIsBulkUploadOpen(true)}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-sm transition-colors cursor-pointer"
+        >
+          <Upload className="w-3.5 h-3.5" />
+          <span>Bulk Upload Trips (.xlsx / .csv)</span>
+        </button>
       </div>
 
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 sm:p-8 space-y-6">
@@ -2244,6 +2261,19 @@ const AddTripPage: React.FC = () => {
           })()}
         </Modal>
       )}
+
+      {/* Bulk Upload Trips Modal */}
+      <BulkTripUploadModal
+        isOpen={isBulkUploadOpen}
+        onClose={() => setIsBulkUploadOpen(false)}
+        onSuccess={() => {
+          tripService.getAll().then(setExistingTrips).catch(() => {});
+        }}
+        organizations={organizations}
+        drivers={drivers}
+        vehicles={vehicles}
+        existingTrips={existingTrips}
+      />
     </div>
   );
 };

@@ -33,17 +33,19 @@ import {
   UserPlus,
   Link as LinkIcon,
   Globe,
+  Upload,
 } from 'lucide-react';
 import { tripService } from '../../services/tripService';
 import { driverService } from '../../services/driverService';
-import { vehicleService } from '../../services/adminOperationsService';
+import { vehicleService, organizationService } from '../../services/adminOperationsService';
 import { excelExportService } from '../../services/excelExportService';
-import { Trip, DriverEmployee, TripStatus, Vehicle } from '../../types';
+import { Trip, DriverEmployee, TripStatus, Vehicle, Organization } from '../../types';
 import StatusBadge from '../../components/ui/StatusBadge';
 import SearchInput from '../../components/ui/SearchInput';
 import Modal from '../../components/ui/Modal';
 import LoadingSpinner from '../../components/ui/LoadingSpinner';
 import TimePicker24h from '../../components/ui/TimePicker24h';
+import BulkTripUploadModal from '../../components/admin/BulkTripUploadModal';
 import {
   formatINR,
   formatDate,
@@ -60,8 +62,10 @@ const TripsPage: React.FC = () => {
   const [trips, setTrips] = useState<Trip[]>([]);
   const [drivers, setDrivers] = useState<DriverEmployee[]>([]);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
+  const [organizations, setOrganizations] = useState<Organization[]>([]);
   const [loading, setLoading] = useState(true);
   const [exportingExcel, setExportingExcel] = useState(false);
+  const [isBulkUploadOpen, setIsBulkUploadOpen] = useState(false);
   const [togglingSettlementTripId, setTogglingSettlementTripId] = useState<string | null>(null);
 
   // View Mode: 'trip_sheet' (Excel replica) or 'standard'
@@ -249,14 +253,16 @@ const TripsPage: React.FC = () => {
   const loadData = async () => {
     try {
       setLoading(true);
-      const [allTrips, allDrivers, allVehicles] = await Promise.all([
+      const [allTrips, allDrivers, allVehicles, allOrgs] = await Promise.all([
         tripService.getAll(),
         driverService.getAll(),
         vehicleService.getAll(),
+        organizationService.getAll(),
       ]);
       setTrips(allTrips);
       setDrivers(allDrivers);
       setVehicles(allVehicles);
+      setOrganizations(allOrgs);
     } catch (e) {
       console.error(e);
     } finally {
@@ -695,6 +701,16 @@ const TripsPage: React.FC = () => {
           >
             <FileSpreadsheet className="w-3.5 h-3.5" />
             <span>{exportingExcel ? 'Exporting...' : 'Export Excel (.xlsx)'}</span>
+          </button>
+
+          {/* Bulk Upload */}
+          <button
+            onClick={() => setIsBulkUploadOpen(true)}
+            className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
+            title="Bulk upload multiple trips from Excel or CSV"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>Bulk Upload</span>
           </button>
 
           {/* Add Trip */}
@@ -3802,6 +3818,17 @@ const TripsPage: React.FC = () => {
           </form>
         </Modal>
       )}
+
+      {/* Bulk Upload Trips Modal */}
+      <BulkTripUploadModal
+        isOpen={isBulkUploadOpen}
+        onClose={() => setIsBulkUploadOpen(false)}
+        onSuccess={loadData}
+        organizations={organizations}
+        drivers={drivers}
+        vehicles={vehicles}
+        existingTrips={trips}
+      />
     </div>
   );
 };
