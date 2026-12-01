@@ -17,6 +17,7 @@ export interface ParsedTripRow {
   status: 'valid' | 'warning' | 'error';
   selected: boolean;
   isDuplicate: boolean;
+  duplicateRef?: string;
   errors: string[];
   warnings: string[];
   raw: Record<string, string>;
@@ -38,6 +39,7 @@ export interface BulkParseResult {
 export interface BulkImportSummary {
   totalAttempted: number;
   successCount: number;
+  skippedDuplicateCount: number;
   failedCount: number;
   createdTrips: Trip[];
   failures: { rowNumber: number; guest: string; reason: string }[];
@@ -334,6 +336,24 @@ const parseMoney = (raw: string): number => {
   return isNaN(n) || n < 0 ? 0 : n;
 };
 
+const normalizeFingerprintPart = (val?: string | null): string =>
+  (val || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+
+const buildTripFingerprint = (
+  tripDate?: string | null,
+  pickupTime?: string | null,
+  guestNames?: string | null
+): string => {
+  const d = normalizeToYMD(tripDate || '');
+  const tm = normalizeTime24h(pickupTime || '');
+  const g = normalizeFingerprintPart(guestNames);
+  if (!d || !tm || !g) return '';
+  return `${d}|${tm}|${g}`;
+};
+
 export const bulkTripImportService = {
   async downloadTemplate(
     organizations: Organization[],
@@ -375,72 +395,56 @@ export const bulkTripImportService = {
       };
     });
 
-    const sampleOrg = organizations[0]?.name || 'Cliff Stories Resort';
-    const sampleDriver = drivers[0]?.full_name || '';
-    const sampleVeh = vehicles[0]?.registration_number || '';
-    const tomorrow = new Date();
-    tomorrow.setDate(tomorrow.getDate() + 1);
-    const tomorrowYmd = tomorrow.toISOString().split('T')[0];
-
-    // Add 2 clear example rows
-    ws.addRow({
-      organization: sampleOrg,
-      ordered_by: 'Front Desk',
-      trip_date: tomorrowYmd,
-      pickup_time: '09:30',
-      trip_category: 'Airport Pick-up',
-      guest_names: 'John Doe, Sarah Smith',
-      guest_phone: '+44 7700900077',
-      total_people: 2,
-      pickup_location: 'Trivandrum Airport (TRV)',
-      dropoff_location: sampleOrg,
-      final_dropoff: '',
-      flight_info: 'EK 522 at 09:00',
-      airport_terminal: 'Terminal 2',
-      cab_type: 'Sedan',
-      assigned_driver: sampleDriver,
-      assigned_vehicle: sampleVeh,
-      outside_driver_name: '',
-      outside_driver_phone: '',
-      outside_vehicle_reg: '',
-      selling_price: 2500,
-      driver_collect: 2500,
-      driver_pay_override: 500,
-      trip_status: sampleDriver ? 'Assigned' : 'Confirmed',
-      placard_text: `${sampleOrg.toUpperCase()} - JOHN DOE`,
-      special_instructions: 'Flight arrival pickup with placard',
+    // Sheet 2: Reference lists for exact matching & Excel dropdowns (Sheet 1 remains 100% blank of dummy rows)
+    const wsRef = workbook.addWorksheet('Reference Guide', {
+      properties: { tabColor: { argb: 'FF059669' } },
     });
 
-    ws.addRow({
-      organization: sampleOrg,
-      ordered_by: 'Manager',
-      trip_date: tomorrowYmd,
-      pickup_time: '14:00',
-      trip_category: 'Sightseeing',
-      guest_names: 'Maria Schmidt',
-      guest_phone: '+49 1512345678',
-      total_people: 3,
-      pickup_location: sampleOrg,
-      dropoff_location: 'Jatayu Earth Center, Varkala Cliff, Munroe Island',
-      final_dropoff: `Return to ${sampleOrg}`,
-      flight_info: '',
-      airport_terminal: '',
-      cab_type: 'Innova',
-      assigned_driver: '',
-      assigned_vehicle: '',
-      outside_driver_name: '',
-      outside_driver_phone: '',
-      outside_vehicle_reg: '',
-      selling_price: 4000,
-      driver_collect: 0,
-      driver_pay_override: '',
-      trip_status: 'Confirmed',
-      placard_text: '',
-      special_instructions: 'No collection - Hotel monthly billing',
+    wsRef.columns = [
+      { header: 'Active Clients / Organisations', width: 32 },
+      { header: 'Active Drivers (Name)', width: 26 },
+      { header: 'Driver Phone', width: 18 },
+      { header: 'Vehicles (Reg Number)', width: 22 },
+      { header: 'Vehicle Type', width: 22 },
+      { header: 'Column Formatting Notes', width: 48 },
+    ];
+
+    const refHeader = wsRef.getRow(1);
+    refHeader.eachCell(cell => {
+      cell.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 10 };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF059669' } };
     });
 
-    // Apply clean formatting & dropdown data validation on rows 2..200
+    const formatNotes = [
+      'Trip Date *: YYYY-MM-DD (e.g. 2026-12-05) or DD/MM/YYYY',
+      'Pickup Time *: 24-hour HH:MM (e.g. 09:30 or 14:45)',
+      'Trip Category *: Airport Pick-up, Airport Drop, Sightseeing, Others',
+      'Total People: Number of passengers (defaults to 1)',
+      'Client Price / Amount to Collect: Numbers only (e.g. 2500)',
+      'Re-uploading this file with new rows at the bottom automatically skips already imported trips.',
+    ];
+
+    const maxRefRows = Math.max(organizations.length, drivers.length, vehicles.length, formatNotes.length, 1);
+    for (let i = 0; i < maxRefRows; i++) {
+      wsRef.addRow([
+        organizations[i]?.name || '',
+        drivers[i]?.full_name || '',
+        drivers[i]?.phone || '',
+        vehicles[i]?.registration_number || '',
+        vehicles[i]?.vehicle_type || '',
+        formatNotes[i] || '',
+      ]);
+    }
+
+    // Apply clean formatting & dropdown data validation on empty rows 2..200 of Sheet 1
     for (let r = 2; r <= 200; r++) {
+      if (organizations.length > 0) {
+        ws.getCell(r, 1).dataValidation = {
+          type: 'list',
+          allowBlank: true,
+          formulae: [`'Reference Guide'!$A$2:$A$${organizations.length + 1}`],
+        };
+      }
       // Category dropdown (col 5)
       ws.getCell(r, 5).dataValidation = {
         type: 'list',
@@ -459,42 +463,26 @@ export const bulkTripImportService = {
         allowBlank: true,
         formulae: ['"Sedan,SUV,Innova,Ertiga,Tempo Traveller 17-seater,Tempo Traveller 26-seater,Other"'],
       };
+      if (drivers.length > 0) {
+        ws.getCell(r, 15).dataValidation = {
+          type: 'list',
+          allowBlank: true,
+          formulae: [`'Reference Guide'!$B$2:$B$${drivers.length + 1}`],
+        };
+      }
+      if (vehicles.length > 0) {
+        ws.getCell(r, 16).dataValidation = {
+          type: 'list',
+          allowBlank: true,
+          formulae: [`'Reference Guide'!$D$2:$D$${vehicles.length + 1}`],
+        };
+      }
       // Status dropdown (col 23)
       ws.getCell(r, 23).dataValidation = {
         type: 'list',
         allowBlank: true,
         formulae: ['"Confirmed,Assigned,Pending Approval,Completed,Cancelled"'],
       };
-    }
-
-    // Sheet 2: Reference lists for exact matching
-    const wsRef = workbook.addWorksheet('Reference Guide', {
-      properties: { tabColor: { argb: 'FF059669' } },
-    });
-
-    wsRef.columns = [
-      { header: 'Active Clients / Organisations', width: 32 },
-      { header: 'Active Drivers (Name)', width: 26 },
-      { header: 'Driver Phone', width: 18 },
-      { header: 'Vehicles (Reg Number)', width: 22 },
-      { header: 'Vehicle Type', width: 22 },
-    ];
-
-    const refHeader = wsRef.getRow(1);
-    refHeader.eachCell(cell => {
-      cell.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 10 };
-      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF059669' } };
-    });
-
-    const maxRefRows = Math.max(organizations.length, drivers.length, vehicles.length, 1);
-    for (let i = 0; i < maxRefRows; i++) {
-      wsRef.addRow([
-        organizations[i]?.name || '',
-        drivers[i]?.full_name || '',
-        drivers[i]?.phone || '',
-        vehicles[i]?.registration_number || '',
-        vehicles[i]?.vehicle_type || '',
-      ]);
     }
 
     const buffer = await workbook.xlsx.writeBuffer();
@@ -586,15 +574,29 @@ export const bulkTripImportService = {
       throw new Error('No trip rows found in the uploaded file.');
     }
 
-    const existingFingerprints = new Set(
-      context.existingTrips.map(t => {
-        const d = normalizeToYMD(t.trip_date || t.pickup_date);
-        const tm = normalizeTime24h(t.pickup_time || '');
-        const g = (t.guest_names || t.customer_name || '').trim().toLowerCase();
-        return `${d}|${tm}|${g}`;
-      })
-    );
-    const seenInFile = new Set<string>();
+    let latestTrips = context.existingTrips;
+    try {
+      const fresh = await tripService.getAll();
+      if (fresh && fresh.length >= 0) {
+        latestTrips = fresh;
+      }
+    } catch {
+      // fallback to passed existingTrips
+    }
+
+    const existingTripMap = new Map<string, string>();
+    for (const t of latestTrips) {
+      if ((t.trip_status || '').toLowerCase() === 'cancelled') continue;
+      const fp = buildTripFingerprint(
+        t.trip_date || t.pickup_date,
+        t.pickup_time,
+        t.guest_names || t.customer_name
+      );
+      if (fp && !existingTripMap.has(fp)) {
+        existingTripMap.set(fp, t.trip_number || 'Existing Trip');
+      }
+    }
+    const seenInFile = new Map<string, number>();
 
     const parsedRows: ParsedTripRow[] = rawRecords.map(({ rowNumber, values }) => {
       const errors: string[] = [];
@@ -691,16 +693,22 @@ export const bulkTripImportService = {
         tripStatus = matchedDriver || outsideName ? 'Assigned' : 'Confirmed';
       }
 
-      // 8. Duplicate detection
-      const fingerprint = `${tripDate}|${pickupTime}|${guestNames.toLowerCase()}`;
-      const isDuplicate = Boolean(
-        tripDate && pickupTime && guestNames && (existingFingerprints.has(fingerprint) || seenInFile.has(fingerprint))
-      );
-      if (isDuplicate) {
-        warnings.push('Possible duplicate: matching Date + Time + Guest already exists.');
+      // 8. Strict Duplicate Detection (DB + Earlier rows in same sheet)
+      const fingerprint = buildTripFingerprint(tripDate, pickupTime, guestNames);
+      const existingTripNum = fingerprint ? existingTripMap.get(fingerprint) : undefined;
+      const earlierRowNum = fingerprint ? seenInFile.get(fingerprint) : undefined;
+      const isDuplicate = Boolean(existingTripNum || earlierRowNum);
+      let duplicateRef: string | undefined;
+
+      if (existingTripNum) {
+        duplicateRef = existingTripNum;
+        warnings.push(`Already uploaded (${existingTripNum}) — automatically skipped to prevent duplicate.`);
+      } else if (earlierRowNum) {
+        duplicateRef = `Row #${earlierRowNum}`;
+        warnings.push(`Duplicate of Row #${earlierRowNum} in this file — automatically skipped.`);
       }
-      if (tripDate && pickupTime && guestNames) {
-        seenInFile.add(fingerprint);
+      if (fingerprint && !seenInFile.has(fingerprint)) {
+        seenInFile.set(fingerprint, rowNumber);
       }
 
       const status: 'valid' | 'warning' | 'error' =
@@ -747,6 +755,7 @@ export const bulkTripImportService = {
         status,
         selected: status !== 'error' && !isDuplicate,
         isDuplicate,
+        duplicateRef,
         errors,
         warnings,
         raw: values,
@@ -761,7 +770,7 @@ export const bulkTripImportService = {
       rows: parsedRows,
       totalRows: parsedRows.length,
       validCount: parsedRows.filter(r => r.status === 'valid').length,
-      warningCount: parsedRows.filter(r => r.status === 'warning').length,
+      warningCount: parsedRows.filter(r => r.status === 'warning' && !r.isDuplicate).length,
       errorCount: parsedRows.filter(r => r.status === 'error').length,
       duplicateCount: parsedRows.filter(r => r.isDuplicate).length,
     };
@@ -772,16 +781,43 @@ export const bulkTripImportService = {
     createdBy: string,
     onProgress?: (done: number, total: number) => void
   ): Promise<BulkImportSummary> {
-    const selectedRows = rows.filter(r => r.selected && r.status !== 'error');
+    // Re-fetch live trips right before inserting so even back-to-back uploads never duplicate
+    const liveFingerprints = new Set<string>();
+    try {
+      const freshTrips = await tripService.getAll();
+      for (const t of freshTrips) {
+        if ((t.trip_status || '').toLowerCase() === 'cancelled') continue;
+        const fp = buildTripFingerprint(
+          t.trip_date || t.pickup_date,
+          t.pickup_time,
+          t.guest_names || t.customer_name
+        );
+        if (fp) liveFingerprints.add(fp);
+      }
+    } catch {
+      // continue with row-level duplicate flags
+    }
+
+    const candidateRows = rows.filter(r => r.selected && r.status !== 'error' && !r.isDuplicate);
     const createdTrips: Trip[] = [];
     const failures: { rowNumber: number; guest: string; reason: string }[] = [];
+    let skippedDuplicateCount = rows.filter(r => r.isDuplicate).length;
 
-    for (let i = 0; i < selectedRows.length; i++) {
-      const row = selectedRows[i];
+    for (let i = 0; i < candidateRows.length; i++) {
+      const row = candidateRows[i];
+      const fp = buildTripFingerprint(row.input.trip_date, row.input.pickup_time, row.input.guest_names);
+
+      if (fp && liveFingerprints.has(fp)) {
+        skippedDuplicateCount++;
+        onProgress?.(i + 1, candidateRows.length);
+        continue;
+      }
+
       try {
         // Sequential insert guarantees sequential VH-XXXX numbering without race conditions
         const created = await tripService.create(row.input, createdBy);
         createdTrips.push(created);
+        if (fp) liveFingerprints.add(fp);
       } catch (err: any) {
         failures.push({
           rowNumber: row.rowNumber,
@@ -789,12 +825,13 @@ export const bulkTripImportService = {
           reason: err?.message || 'Database insert error',
         });
       }
-      onProgress?.(i + 1, selectedRows.length);
+      onProgress?.(i + 1, candidateRows.length);
     }
 
     return {
-      totalAttempted: selectedRows.length,
+      totalAttempted: candidateRows.length,
       successCount: createdTrips.length,
+      skippedDuplicateCount,
       failedCount: failures.length,
       createdTrips,
       failures,

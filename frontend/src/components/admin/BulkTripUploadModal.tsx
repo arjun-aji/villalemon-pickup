@@ -127,7 +127,7 @@ const BulkTripUploadModal: React.FC<BulkTripUploadModalProps> = ({
   const toggleRowSelection = (rowNumber: number) => {
     setRows(prev =>
       prev.map(r =>
-        r.rowNumber === rowNumber && r.status !== 'error'
+        r.rowNumber === rowNumber && r.status !== 'error' && !r.isDuplicate
           ? { ...r, selected: !r.selected }
           : r
       )
@@ -137,14 +137,14 @@ const BulkTripUploadModal: React.FC<BulkTripUploadModalProps> = ({
   const handleSelectAllValid = (checked: boolean) => {
     setRows(prev =>
       prev.map(r =>
-        r.status !== 'error'
-          ? { ...r, selected: checked && !r.isDuplicate }
+        r.status !== 'error' && !r.isDuplicate
+          ? { ...r, selected: checked }
           : r
       )
     );
   };
 
-  const selectedCount = rows.filter(r => r.selected && r.status !== 'error').length;
+  const selectedCount = rows.filter(r => r.selected && r.status !== 'error' && !r.isDuplicate).length;
 
   const handleImport = async () => {
     if (selectedCount === 0) return;
@@ -189,8 +189,8 @@ const BulkTripUploadModal: React.FC<BulkTripUploadModalProps> = ({
                   <h3 className="font-bold text-slate-900">Download Excel Template</h3>
                 </div>
                 <p className="text-[11px] text-slate-500 leading-relaxed">
-                  Includes dropdown lists for categories/terminals/cabs, 2 sample trips, and a{' '}
-                  <strong>Reference Guide</strong> sheet listing your active clients, drivers, and vehicles.
+                  Clean empty template with Excel dropdowns for clients, categories, terminals, cabs, and drivers, plus a{' '}
+                  <strong>Reference Guide</strong> sheet. Safe to append new rows and re-upload anytime.
                 </p>
               </div>
               <button
@@ -307,6 +307,18 @@ const BulkTripUploadModal: React.FC<BulkTripUploadModalProps> = ({
               </div>
             </div>
 
+            {/* Duplicate Protection Banner */}
+            {parseResult.duplicateCount > 0 && (
+              <div className="p-3 rounded-xl bg-orange-50 border border-orange-200 text-orange-900 flex items-start gap-2 text-[11px]">
+                <AlertTriangle className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-bold">Duplicate Protection Active:</span>{' '}
+                  {parseResult.duplicateCount} row(s) already exist in the system (or appear earlier in this sheet) and are automatically locked &amp; skipped. Only the{' '}
+                  <span className="font-bold">{selectedCount}</span> new row(s) will be imported.
+                </div>
+              </div>
+            )}
+
             {/* Table */}
             <div className="border border-slate-200 rounded-xl overflow-hidden max-h-[42vh] overflow-y-auto">
               <table className="w-full text-left border-collapse text-[11px]">
@@ -332,7 +344,7 @@ const BulkTripUploadModal: React.FC<BulkTripUploadModalProps> = ({
                           isErr
                             ? 'bg-red-50/70'
                             : row.isDuplicate
-                            ? 'bg-orange-50/60'
+                            ? 'bg-orange-50/60 opacity-80'
                             : row.status === 'warning'
                             ? 'bg-amber-50/40'
                             : 'bg-white hover:bg-slate-50'
@@ -342,8 +354,9 @@ const BulkTripUploadModal: React.FC<BulkTripUploadModalProps> = ({
                           <input
                             type="checkbox"
                             checked={row.selected}
-                            disabled={isErr}
+                            disabled={isErr || row.isDuplicate}
                             onChange={() => toggleRowSelection(row.rowNumber)}
+                            title={row.isDuplicate ? 'Already imported — skipped to prevent duplicate' : 'Include row in import'}
                             className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer disabled:opacity-40"
                           />
                         </td>
@@ -351,17 +364,19 @@ const BulkTripUploadModal: React.FC<BulkTripUploadModalProps> = ({
                           #{row.rowNumber}
                         </td>
                         <td className="py-2 px-2.5 align-top">
-                          {row.status === 'valid' && (
+                          {row.isDuplicate ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-orange-100 text-orange-800 font-bold text-[10px]">
+                              <AlertTriangle className="w-3 h-3" /> Skipped ({row.duplicateRef || 'Dup'})
+                            </span>
+                          ) : row.status === 'valid' ? (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold text-[10px]">
                               <CheckCircle2 className="w-3 h-3" /> Ready
                             </span>
-                          )}
-                          {row.status === 'warning' && (
+                          ) : row.status === 'warning' ? (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold text-[10px]">
                               <AlertTriangle className="w-3 h-3" /> Check
                             </span>
-                          )}
-                          {row.status === 'error' && (
+                          ) : (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-red-100 text-red-800 font-bold text-[10px]">
                               <XCircle className="w-3 h-3" /> Error
                             </span>
@@ -463,7 +478,12 @@ const BulkTripUploadModal: React.FC<BulkTripUploadModalProps> = ({
               <CheckCircle2 className="w-6 h-6 text-emerald-600 shrink-0 mt-0.5" />
               <div>
                 <h4 className="font-black text-sm">
-                  Bulk Upload Complete: {importSummary.successCount} of {importSummary.totalAttempted} Trips Created
+                  Bulk Upload Complete: {importSummary.successCount} New Trip{importSummary.successCount === 1 ? '' : 's'} Created
+                  {importSummary.skippedDuplicateCount > 0 && (
+                    <span className="ml-2 text-xs font-semibold text-orange-700">
+                      ({importSummary.skippedDuplicateCount} duplicate{importSummary.skippedDuplicateCount === 1 ? '' : 's'} skipped)
+                    </span>
+                  )}
                 </h4>
                 <p className="text-xs mt-1">
                   All created trips have been assigned sequential VH trip numbers and are live on the Trip Sheet.
